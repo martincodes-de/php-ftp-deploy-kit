@@ -21,7 +21,7 @@ final class CurlRemoteFiles implements RemoteFiles
 
     private const UPLOAD_SUFFIX = '.pfdk-upload';
 
-    /** curl's "quote command failed" (21): the server answered the rename or delete with an FTP error (5xx). */
+    /** curl's "quote command failed" (21): the server answered the rename or delete with an error. */
     private const REFUSED = 21;
 
     /** @var callable(string, array<int,mixed>):array{ok:bool,errno:int,error:string,size?:int} */
@@ -165,7 +165,7 @@ final class CurlRemoteFiles implements RemoteFiles
             return is_file($this->folderPath($remotePath)) && @unlink($this->folderPath($remotePath));
         }
 
-        return $this->remove('DELE', $remotePath);
+        return $this->remove($this->deleteCommand($remotePath), $remotePath);
     }
 
     public function deleteFolder(string $remotePath): bool
@@ -174,12 +174,12 @@ final class CurlRemoteFiles implements RemoteFiles
             return is_dir($this->folderPath($remotePath)) && @rmdir($this->folderPath($remotePath));
         }
 
-        return $this->remove('RMD', $remotePath);
+        return $this->remove($this->deleteCommand($remotePath, folder: true), $remotePath);
     }
 
     private function remove(string $command, string $remotePath): bool
     {
-        $result = $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => ["$command " . $this->serverPath($remotePath)]]);
+        $result = $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => [$command]]);
         if ($result['ok']) {
             return true;
         }
@@ -281,7 +281,7 @@ final class CurlRemoteFiles implements RemoteFiles
             throw new \RuntimeException("Upload failed while renaming: $error. The live file was not touched.");
         }
 
-        $deleted = $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => ['DELE ' . $this->serverPath($target)]]);
+        $deleted = $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => [$this->deleteCommand($target)]]);
         if (!$deleted['ok']) {
             if ($deleted['errno'] === self::REFUSED) {
                 $this->removeTemporary($temporary);
@@ -311,7 +311,11 @@ final class CurlRemoteFiles implements RemoteFiles
     /** @return array{ok:bool,errno:int,error:string} */
     private function rename(string $from, string $to): array
     {
-        return $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => ['RNFR ' . $this->serverPath($from), 'RNTO ' . $this->serverPath($to)]]);
+        $commands = $this->config->scheme === 'sftp'
+            ? ['rename ' . $this->sftpArgument($from) . ' ' . $this->sftpArgument($to)]
+            : ['RNFR ' . $this->serverPath($from), 'RNTO ' . $this->serverPath($to)];
+
+        return $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => $commands]);
     }
 
     /** @return array{ok:bool,errno:int,error:string,size:int} */
@@ -322,7 +326,7 @@ final class CurlRemoteFiles implements RemoteFiles
 
     private function removeTemporary(string $relative): void
     {
-        $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => ['DELE ' . $this->serverPath($relative)]]);
+        $this->once($this->url(''), [CURLOPT_NOBODY => true, CURLOPT_QUOTE => [$this->deleteCommand($relative)]]);
     }
 
     /**
@@ -333,6 +337,27 @@ final class CurlRemoteFiles implements RemoteFiles
     private function once(string $url, array $options): array
     {
         return ($this->executor)($url, $options);
+    }
+
+    private function deleteCommand(string $relative, bool $folder = false): string
+    {
+        if ($this->config->scheme === 'sftp') {
+            return ($folder ? 'rmdir ' : 'rm ') . $this->sftpArgument($relative);
+        }
+
+        return ($folder ? 'RMD ' : 'DELE ') . $this->serverPath($relative);
+    }
+
+    /** curl does not decode quote commands like it decodes the URL, and its SFTP paths start at the root. */
+    private function sftpArgument(string $relative): string
+    {
+        $path = rawurldecode($this->serverPath($relative));
+        if (preg_match('/[\r\n]/', $path) === 1) {
+            throw new \RuntimeException('Remote path contains a line break.');
+        }
+        $path = str_starts_with($path, '~/') ? substr($path, 2) : '/' . $path;
+
+        return '"' . addcslashes($path, '"\\') . '"';
     }
 
     private function serverPath(string $relative): string

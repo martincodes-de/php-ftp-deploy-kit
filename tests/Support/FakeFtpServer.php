@@ -68,6 +68,10 @@ final class FakeFtpServer
      */
     private function parseQuote(array $commands): array
     {
+        // SFTP: rm "/path", rmdir "/path", rename "/from" "/to"
+        if (preg_match('~^(rm|rmdir|rename) "/?((?:[^"\\\\]|\\\\.)*)"(?: "/?((?:[^"\\\\]|\\\\.)*)")?$~', $commands[0], $match) === 1) {
+            return [$match[1] === 'rename' ? 'RENAME' : 'DELE', stripslashes($match[2]), stripslashes($match[3] ?? '')];
+        }
         if (str_starts_with($commands[0], 'DELE ')) {
             return ['DELE', substr($commands[0], 5), ''];
         }

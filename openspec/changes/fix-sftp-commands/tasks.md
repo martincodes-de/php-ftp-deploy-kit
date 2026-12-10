@@ -1,0 +1,4 @@
+- [x] SFTP commands for rename and delete
+- [x] Tests for both protocols
+- [x] Try against a real SFTP server
+- [x] Trim comments
