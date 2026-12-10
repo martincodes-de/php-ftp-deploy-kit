@@ -532,6 +532,44 @@ final class CurlRemoteFilesTest extends ProjectTestCase
     /** @var list<int> */
     private array $pauses = [];
 
+    public function testSftpReplacesALiveFileWithSftpCommands(): void
+    {
+        $ftp = $this->ftp(['app/db.sqlite' => 'old!!!']);
+        $ftp->refuseRenameOverExisting = true;
+
+        $this->upload($ftp, remote: 'sftp://u:p@host:23/app');
+
+        self::assertSame(['app/db.sqlite' => 'local'], $ftp->files);
+        self::assertSame(['DELE app/db.sqlite'], $ftp->commands('DELE'));
+    }
+
+    /** @return iterable<string,array{string,string,list<string>}> */
+    public static function quoteCommands(): iterable
+    {
+        yield 'sftp file' => ['sftp://u:p@host/app', 'deleteFile', ['rm "/app/a b"']];
+        yield 'sftp folder' => ['sftp://u:p@host/app', 'deleteFolder', ['rmdir "/app/a b"']];
+        yield 'sftp home' => ['sftp://u:p@host/~/app', 'deleteFile', ['rm "app/a b"']];
+        yield 'sftp encoded' => ['sftp://u:p@host/my%20app', 'deleteFile', ['rm "/my app/a b"']];
+        yield 'ftp file' => ['ftp://u:p@host/app', 'deleteFile', ['DELE app/a b']];
+        yield 'ftps folder' => ['ftps://u:p@host/app', 'deleteFolder', ['RMD app/a b']];
+    }
+
+    /** @param list<string> $expected */
+    #[\PHPUnit\Framework\Attributes\DataProvider('quoteCommands')]
+    public function testQuoteCommandsFollowTheProtocol(string $remote, string $method, array $expected): void
+    {
+        $sent = [];
+        $files = new CurlRemoteFiles(DeployConfig::fromArray('deploy.ini', ['remote' => $remote]), static function (string $url, array $options) use (&$sent): array {
+            $sent = $options[CURLOPT_QUOTE];
+
+            return ['ok' => true, 'errno' => 0, 'error' => ''];
+        });
+
+        $files->$method('a b');
+
+        self::assertSame($expected, $sent);
+    }
+
     /** @param array<string,string> $files */
     private function ftp(array $files = []): FakeFtpServer
     {
@@ -541,19 +579,19 @@ final class CurlRemoteFilesTest extends ProjectTestCase
         return $ftp;
     }
 
-    private function upload(FakeFtpServer $ftp, string $name = 'db.sqlite'): void
+    private function upload(FakeFtpServer $ftp, string $name = 'db.sqlite', string $remote = 'ftp://u:p@host/app'): void
     {
         file_put_contents("{$this->dir}/local.sqlite", 'local');
         $this->pauses = [];
-        $remote = new CurlRemoteFiles(
-            DeployConfig::fromArray('deploy.ini', ['remote' => 'ftp://u:p@host/app']),
+        $files = new CurlRemoteFiles(
+            DeployConfig::fromArray('deploy.ini', ['remote' => $remote]),
             $ftp,
             function (int $seconds): void {
                 $this->pauses[] = $seconds;
             },
         );
 
-        $remote->upload("{$this->dir}/local.sqlite", $name);
+        $files->upload("{$this->dir}/local.sqlite", $name);
     }
 
     private function urlFor(string $remote): string
